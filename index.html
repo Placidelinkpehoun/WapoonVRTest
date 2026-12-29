@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Wapoon · Test VR Pico G2</title>
+<title>Wapoon · Test VR Pico G2 (version 2)</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#12100e;color:#f4eee6;font:20px/1.5 sans-serif}
@@ -23,7 +23,7 @@ td:first-child{width:40%;color:#cfc4b6}
 </head>
 <body>
 <main>
-<h1>Wapoon · Test VR</h1>
+<h1>Wapoon · Test VR (version 2)</h1>
 <p>Ouvre cette page dans le casque, puis appuie sur le bouton orange.</p>
 <p id="verdict">Analyse du navigateur…</p>
 <button id="entrer" disabled>Entrer en VR</button>
@@ -1125,8 +1125,13 @@ return new Qa(a)};k.ZeroCurvatureEnding=2400;k.ZeroFactor=200;k.ZeroSlopeEnding=
   info('Vidéo VP9', v.canPlayType('video/webm; codecs="vp9"') || 'non');
 
   /* ---------- Scène ---------- */
-  var renderer;
-  try { renderer = new THREE.WebGLRenderer({ canvas: $('vue'), antialias: true }); }
+  var renderer, gl;
+  try {
+    /* Contexte déclaré compatible XR dès sa création, exigé par Firefox Reality */
+    var opts = { alpha: false, depth: true, stencil: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: false, xrCompatible: true };
+    gl = $('vue').getContext('webgl2', opts) || $('vue').getContext('webgl', opts);
+    renderer = new THREE.WebGLRenderer({ canvas: $('vue'), context: gl, antialias: true });
+  }
   catch (e) { verdict('WebGL ne démarre pas dans ce navigateur : ' + e.message, 'ko'); return; }
   var maxTex = renderer.capabilities.maxTextureSize;
   info('WebGL', renderer.capabilities.isWebGL2 ? 'version 2' : 'version 1');
@@ -1320,22 +1325,26 @@ return new Qa(a)};k.ZeroCurvatureEnding=2400;k.ZeroFactor=200;k.ZeroSlopeEnding=
   });
 
   /* ---------- Entrée en VR ---------- */
+  function rendreCompatible() { return gl.makeXRCompatible ? gl.makeXRCompatible() : Promise.resolve(); }
   var btn = $('entrer'), session = null;
   btn.addEventListener('click', function () {
     if (session) { session.end(); return; }
     navigator.xr.requestSession('immersive-vr').then(function (s) {
       session = s; tdSession.textContent = 'démarrage…';
       s.addEventListener('end', function () { session = null; btn.textContent = 'Entrer en VR'; tdSession.textContent += ', puis terminée'; setTimeout(function () { taille(); recentrer(); }, 0); });
-      return Promise.resolve(renderer.xr.setSession(s)).then(function () {
+      return rendreCompatible().then(function () { return renderer.xr.setSession(s); }).then(function () {
         btn.textContent = 'Quitter la VR'; tdSession.textContent = 'réussie';
         setTimeout(recentrer, 500); /* panneaux à hauteur des yeux */
       });
-    }).catch(function (e) { tdSession.textContent = 'échec : ' + e.name + ' ' + e.message; verdict('La VR a refusé de démarrer : ' + e.message, 'ko'); });
+    }).catch(function (e) { if (session) session.end().catch(function () {}); tdSession.textContent = 'échec : ' + e.name + ' ' + e.message; verdict('La VR a refusé de démarrer : ' + e.message, 'ko'); });
   });
   if (!window.isSecureContext) verdict('La page doit être ouverte en HTTPS, sinon la VR est bloquée.', 'ko');
   else if (navigator.xr && navigator.xr.isSessionSupported) {
     navigator.xr.isSessionSupported('immersive-vr').then(function (ok) {
-      if (ok) { btn.disabled = false; verdict('WebXR fonctionne ici. Tu peux entrer en VR.', 'ok'); }
+      if (ok) return rendreCompatible().then(function () {
+        info('Affichage 3D compatible VR', 'oui');
+        btn.disabled = false; verdict('WebXR fonctionne ici. Tu peux entrer en VR.', 'ok');
+      });
       else verdict('WebXR est présent, mais ce navigateur ne trouve pas de casque.', 'ko');
     }).catch(function (e) { verdict('WebXR répond par une erreur : ' + e.message, 'ko'); });
   } else if (navigator.getVRDisplays) verdict('Seule l’ancienne API WebVR est disponible. Il faut mettre à jour Firefox Reality ou essayer Wolvic.', 'ko');
