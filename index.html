@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Wapoon · Test VR Pico G2 (version 2)</title>
+<title>Wapoon · Test VR Pico G2 (version 3)</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#12100e;color:#f4eee6;font:20px/1.5 sans-serif}
@@ -23,7 +23,7 @@ td:first-child{width:40%;color:#cfc4b6}
 </head>
 <body>
 <main>
-<h1>Wapoon · Test VR (version 2)</h1>
+<h1>Wapoon · Test VR (version 3)</h1>
 <p>Ouvre cette page dans le casque, puis appuie sur le bouton orange.</p>
 <p id="verdict">Analyse du navigateur…</p>
 <button id="entrer" disabled>Entrer en VR</button>
@@ -1166,30 +1166,99 @@ return new Qa(a)};k.ZeroCurvatureEnding=2400;k.ZeroFactor=200;k.ZeroSlopeEnding=
   }
   var texPano = panorama();
   texPano.minFilter = THREE.LinearFilter; texPano.generateMipmaps = false;
-  var geoSphere = new THREE.SphereBufferGeometry(50, 60, 40);
-  geoSphere.scale(-1, 1, 1);
+  /* ---------- Formats 360° / 3D ----------
+     zone = [u, v, largeur, hauteur] de l'image à montrer à chaque œil.
+     v = 0 en bas de l'image : la moitié haute commence donc à v = 0.5. */
+  var FORMATS = {
+    mono: { nom: '360° 2D (une image)', gauche: [0, 0, 1, 1], droite: [0, 0, 1, 1] },
+    tb: { nom: '360° 3D haut / bas', gauche: [0, 0.5, 1, 0.5], droite: [0, 0, 1, 0.5] },
+    sbs: { nom: '360° 3D côte à côte', gauche: [0, 0, 0.5, 1], droite: [0.5, 0, 0.5, 1] },
+    sbs180: { nom: '180° 3D côte à côte', gauche: [0, 0, 0.5, 1], droite: [0.5, 0, 0.5, 1], demi: true }
+  };
+  function geometrie(zone, demi) {
+    var g = demi ? new THREE.SphereBufferGeometry(50, 40, 40, Math.PI / 2, Math.PI) : new THREE.SphereBufferGeometry(50, 60, 40);
+    g.scale(-1, 1, 1);
+    var uv = g.attributes.uv, m = 0.0008, i, u, v2; /* m : évite de déborder sur l'image de l'autre œil */
+    for (i = 0; i < uv.count; i++) {
+      u = uv.getX(i); v2 = uv.getY(i);
+      if (zone[2] < 1) u = Math.max(m, Math.min(1 - m, u));
+      if (zone[3] < 1) v2 = Math.max(m, Math.min(1 - m, v2));
+      uv.setXY(i, zone[0] + u * zone[2], zone[1] + v2 * zone[3]);
+    }
+    return g;
+  }
   var matSphere = new THREE.MeshBasicMaterial({ map: texPano });
-  var sphere = new THREE.Mesh(geoSphere, matSphere);
-  sphere.rotation.y = -Math.PI / 2; /* centre de l'image droit devant */
-  scene.add(sphere);
+  var sphere = new THREE.Group(), oeilG = new THREE.Mesh(geometrie(FORMATS.mono.gauche), matSphere), oeilD = new THREE.Mesh(oeilG.geometry, matSphere);
+  oeilG.layers.set(1); /* Three.js : calque 1 = œil gauche seulement */
+  oeilD.layers.set(2); /* calque 2 = œil droit seulement */
+  camera.layers.enable(1); /* hors VR, on montre l'œil gauche */
+  oeilG.rotation.y = oeilD.rotation.y = -Math.PI / 2; /* centre de l'image droit devant */
+  sphere.add(oeilG); sphere.add(oeilD); scene.add(sphere);
+  function projeter(cle) {
+    var f = FORMATS[cle];
+    oeilG.geometry.dispose(); oeilD.geometry.dispose();
+    oeilG.geometry = geometrie(f.gauche, f.demi); oeilD.geometry = geometrie(f.droite, f.demi);
+  }
 
   /* ---------- Vidéo 360° ---------- */
   var video = document.createElement('video');
-  video.src = 'video360_2.mp4'; video.loop = true; video.muted = true; video.preload = 'auto';
+  var params = {};
+  location.search.slice(1).split('&').forEach(function (x) { var k = x.split('='); params[k[0]] = decodeURIComponent(k[1] || ''); });
+  video.src = params.video || 'video360.mp4'; video.loop = true; video.muted = true; video.preload = 'auto';
   video.setAttribute('playsinline', '');
   var texVideo = null, modeVideo = false, etatVideo = '';
   function dire(t) { etatVideo = t; tdVideo.textContent = t; majInfos(); }
   video.addEventListener('error', function () { dire('échec : fichier absent ou format refusé'); });
   video.addEventListener('playing', function () { if (modeVideo) dire('lecture ' + video.videoWidth + ' × ' + video.videoHeight); });
+  /* Compare les moitiés de l'image : presque identiques = vidéo 3D */
+  var formatChoisi = FORMATS[params.format] ? params.format : 'auto', formatDetecte = 'mono', mesures = [], minuteur = 0;
+  var cAnalyse = document.createElement('canvas'); cAnalyse.width = cAnalyse.height = 64;
+  function ressemblance(px, tb) {
+    var n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, x, y, i, j, A, B;
+    for (y = 0; y < (tb ? 32 : 64); y++) for (x = 0; x < (tb ? 64 : 32); x++) {
+      i = (y * 64 + x) * 4; j = tb ? i + 32 * 64 * 4 : i + 32 * 4;
+      A = px[i] + px[i + 1] + px[i + 2]; B = px[j] + px[j + 1] + px[j + 2];
+      n++; sa += A; sb += B; saa += A * A; sbb += B * B; sab += A * B;
+    }
+    var va = saa / n - sa * sa / n / n, vb = sbb / n - sb * sb / n / n;
+    return va < 150 || vb < 150 ? null : (sab / n - sa * sb / n / n) / Math.sqrt(va * vb);
+  }
+  function analyser() {
+    if (!modeVideo || mesures.length >= 4) return;
+    try {
+      var g = cAnalyse.getContext('2d'); g.drawImage(video, 0, 0, 64, 64);
+      var px = g.getImageData(0, 0, 64, 64).data, tb = ressemblance(px, true), sbs = ressemblance(px, false);
+      if (tb !== null && sbs !== null) mesures.push([tb, sbs]);
+    } catch (e) { return; } /* vidéo d'un autre domaine : choix manuel */
+    if (mesures.length) {
+      var mt = 0, ms = 0, k = mesures.length;
+      mesures.forEach(function (m) { mt += m[0] / k; ms += m[1] / k; });
+      var f = mt > 0.85 && mt >= ms ? 'tb' : ms > 0.9 ? (video.videoWidth / video.videoHeight >= 3 ? 'sbs' : 'sbs180') : 'mono';
+      if (f !== formatDetecte) { formatDetecte = f; appliquerFormat(); }
+    }
+    minuteur = setTimeout(analyser, 700);
+  }
+  function appliquerFormat() {
+    projeter(modeVideo ? (formatChoisi === 'auto' ? formatDetecte : formatChoisi) : 'mono');
+    pFormat.userData.dessiner(texteFormat());
+  }
+  function texteFormat() {
+    return (formatChoisi === 'auto' ? 'Auto : ' + (modeVideo ? FORMATS[formatDetecte].nom : 'à la lecture') : FORMATS[formatChoisi].nom) + '\nClique pour changer';
+  }
+  function changerFormat() {
+    var l = ['auto', 'mono', 'tb', 'sbs', 'sbs180'];
+    formatChoisi = l[(l.indexOf(formatChoisi) + 1) % l.length]; appliquerFormat();
+  }
   function basculerVideo() {
     modeVideo = !modeVideo;
     if (modeVideo) {
       if (video.error) { modeVideo = false; dire('échec : fichier absent ou format refusé'); return; }
       if (!texVideo) { texVideo = new THREE.VideoTexture(video); texVideo.minFilter = THREE.LinearFilter; }
-      matSphere.map = texVideo; dire('chargement…');
+      matSphere.map = texVideo; dire('chargement…'); appliquerFormat();
+      clearTimeout(minuteur); mesures = []; minuteur = setTimeout(analyser, 700);
       var p = video.play();
       if (p && p.catch) p.catch(function (e) { dire('échec : ' + e.message); });
-    } else { video.pause(); matSphere.map = texPano; dire('arrêtée'); }
+    } else { video.pause(); matSphere.map = texPano; dire('arrêtée'); appliquerFormat(); }
   }
 
   /* ---------- Panneaux ---------- */
@@ -1223,7 +1292,7 @@ return new Qa(a)};k.ZeroCurvatureEnding=2400;k.ZeroFactor=200;k.ZeroSlopeEnding=
     else {
       var n = charge.children.length;
       var o = new THREE.Mesh(geoCharge, new THREE.MeshStandardMaterial({ color: 0xc9783c, roughness: 0.6 }));
-      o.position.set(-1.75 + (n % 8) * 0.5, -1.35, -3.2); charge.add(o); triangles += 50000;
+      o.position.set(-1.75 + (n % 8) * 0.5, 1.05, -3.2); charge.add(o); triangles += 50000;
     }
     pCharge.userData.dessiner(texteCharge()); 
   }
@@ -1231,6 +1300,7 @@ return new Qa(a)};k.ZeroCurvatureEnding=2400;k.ZeroFactor=200;k.ZeroSlopeEnding=
   function texteCharge() { return triangles.toLocaleString('fr-FR') + ' triangles affichés\nClique : + 50 000\nRemise à zéro après 400 000'; }
   var clics = 0, fps = 0, pointeur = '—';
   panneau('Vidéo 360°', 'Clique pour passer\ndu panorama à la vidéo', -36, 0.1, basculerVideo);
+  var pFormat = panneau('Format vidéo', texteFormat(), -36, -0.95, changerFormat);
   var pInfos = panneau('Mesures', '', 0, 0.1, null);
   var pCharge = panneau('Modèles 3D', texteCharge(), 36, 0.1, ajouterCharge);
   panneau('Recentrer', 'Clique pour ramener\nles panneaux devant toi', 0, -0.95, recentrer);
@@ -1297,7 +1367,7 @@ return new Qa(a)};k.ZeroCurvatureEnding=2400;k.ZeroFactor=200;k.ZeroSlopeEnding=
   /* ---------- Aperçu hors VR ---------- */
   var souris = new THREE.Vector2(9, 9), glisse = null, vue = $('vue');
   vue.addEventListener('pointerdown', function (e) { glisse = { x: e.clientX, y: e.clientY, d: 0 }; });
-  window.addEventListener('pointerup', function () { if (glisse && glisse.d < 6 && !renderer.xr.isPresenting) cliquer(); glisse = null; });
+  window.addEventListener('pointerup', function () { if (glisse && glisse.d < 6 && !renderer.xr.isPresenting) { viser(0); cliquer(); } glisse = null; });
   vue.addEventListener('pointermove', function (e) {
     var r = vue.getBoundingClientRect();
     souris.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2);
